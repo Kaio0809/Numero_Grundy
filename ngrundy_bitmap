@@ -1,0 +1,189 @@
+from pyroaring import BitMap
+from itertools import combinations
+
+def calcular_numero_grundy_roaring(V, E):
+    n = len(V)
+    
+    # --- ETAPA 1: Construção de G e G_barra com RoaringBitMap ---
+    # adj_G[u] armazena os vizinhos de u em G
+    adj_G = [BitMap() for _ in range(n)]
+    for u, v in E:
+        adj_G[u].add(v)
+        adj_G[v].add(u)
+        
+    # Universo de todos os vértices para operações de complemento
+    universo_vertices = BitMap(range(n))
+    
+    adj_G_barra = [BitMap() for _ in range(n)]
+    deg_barra = [0] * n
+    for u in range(n):
+        # Vizinhos no complemento: Universo - Vizinhos em G - o próprio vértice u
+        adj_G_barra[u] = universo_vertices - adj_G[u]
+        adj_G_barra[u].discard(u)
+        deg_barra[u] = len(adj_G_barra[u])
+        
+    # Orientação acíclica de G_barra
+    arcos_G_dir = []
+    for u in range(n):
+        for v in range(u + 1, n):
+            if v in adj_G_barra[u]: # Se há aresta no complemento
+                if deg_barra[u] > deg_barra[v]:
+                    arcos_G_dir.append((u, v))
+                elif deg_barra[v] > deg_barra[u]:
+                    arcos_G_dir.append((v, u))
+                else: # Desempate por índice do vértice
+                    if u < v:
+                        arcos_G_dir.append((u, v))
+                    else:
+                        arcos_G_dir.append((v, u))
+                        
+    m = len(arcos_G_dir)
+    
+    # --- ETAPA 2: Construir G_chapeu com RoaringBitMap ---
+    # Cada arco agora representa um vértice (0 a m-1) no grafo auxiliar G_chapeu
+    adj_G_chapeu = [BitMap() for _ in range(m)]
+    for i in range(m):
+        u1, v1 = arcos_G_dir[i]
+        for j in range(i + 1, m):
+            u2, v2 = arcos_G_dir[j]
+            # Se compartilham extremidade (Grafo Linha)
+            if u1 == u2 or u1 == v2 or v1 == u2 or v1 == v2:
+                adj_G_chapeu[i].add(j)
+                adj_G_chapeu[j].add(i)
+                
+    # Matriz rápida de adjacência direcionada para remoção de pares simpliciais
+    matriz_dir = [[False] * n for _ in range(n)]
+    for u, v in arcos_G_dir:
+        matriz_dir[u][v] = True
+        
+    # Remoção dos Pares Simpliciais
+    for i in range(m):
+        u1, v1 = arcos_G_dir[i]
+        for j in range(i + 1, m):
+            u2, v2 = arcos_G_dir[j]
+            if u1 == u2: # Mesma cauda
+                if matriz_dir[v1][v2] or matriz_dir[v2][v1]: # Arco entre as cabeças
+                    adj_G_chapeu[i].discard(j)
+                    adj_G_chapeu[j].discard(i)
+                    
+    # --- ETAPA 3: Enumeração de CIMs via RoaringBitMap ---
+    cims_encontrados = []
+    
+    # Variante do Bron-Kerbosch adaptada para conjuntos independentes usando RoaringBitMap
+    def buscar_cim(atual_indep, candidatos, excluidos):
+        if not candidatos and not excluidos:
+            # Encontrou um Conjunto Independente Maximal
+            cims_encontrados.append(atual_indep.copy())
+            return
+        
+        # Escolha do Pivô para maximizar a poda (Heurística do maior grau)
+        uniao_pivo = candidatos | excluidos
+        pivo = max(uniao_pivo, key=lambda x: len(adj_G_chapeu[x])) if uniao_pivo else None
+        
+        # No complemento, iteramos nos candidatos que NÃO são vizinhos do pivô em G_chapeu
+        vizinhos_pivo = adj_G_chapeu[pivo] if pivo is not None else BitMap()
+        remover_do_loop = candidatos - vizinhos_pivo
+        
+        for v in list(remover_do_loop):
+            if v not in candidatos:
+                continue
+                
+            # No complemento, os novos candidatos são aqueles que NÃO são adjacentes a v em G_chapeu
+            novos_candidatos = candidatos - adj_G_chapeu[v]
+            novos_candidatos.discard(v)
+            
+            novos_excluidos = excluidos - adj_G_chapeu[v]
+            novos_excluidos.discard(v)
+            
+            atual_indep.add(v)
+            buscar_cim(atual_indep, novos_candidatos, novos_excluidos)
+            atual_indep.discard(v)
+            
+            candidatos.discard(v)
+            excluidos.add(v)
+
+    universo_arcos = BitMap(range(m))
+    buscar_cim(BitMap(), universo_arcos, BitMap())
+    
+    max_cores_grundy = 0
+    print(f"Total de CIMs encontrados com RoaringBitmap: {len(cims_encontrados)}")
+    
+    # --- ETAPAS 4 e 5: Decodificação e Teste de Grundy ---
+    for idx, cim in enumerate(cims_encontrados):
+        # 4. Decodificação em Componentes Conexas (Classes de Cores)
+        classes_cor_bitmaps = []
+        restantes = universo_vertices.copy()
+        
+        while restantes:
+            v_inicial = restantes.minimum() # Pega o menor elemento restante de forma eficiente
+            componente = BitMap([v_inicial])
+            fila = [v_inicial]
+            
+            while fila:
+                curr = fila.pop(0)
+                # Encontrar vizinhos de fusão através dos arcos contidos no CIM ativo
+                for arco_idx in cim:
+                    u, v = arcos_G_dir[arco_idx]
+                    if u == curr and v not in componente:
+                        componente.add(v)
+                        fila.append(v)
+                    elif v == curr and u not in componente:
+                        componente.add(u)
+                        fila.append(u)
+                        
+            classes_cor_bitmaps.append(componente)
+            restantes = restantes - componente
+            
+        num_cores = len(classes_cor_bitmaps)
+        
+        # 5. Grafo de Precedência (Conflitos) em formato de lista de BitMaps
+        precedencia = [BitMap() for _ in range(num_cores)]
+        for i in range(num_cores):
+            c_i = classes_cor_bitmaps[i]
+            for j in range(num_cores):
+                if i != j:
+                    c_j = classes_cor_bitmaps[j]
+                    
+                    # Condição: existe algum vértice em c_i sem vizinhos em c_j no grafo original G?
+                    encontrou_restricao = False
+                    for v in c_i:
+                        # Se a interseção entre os vizinhos de v e a classe j for vazia:
+                        if not (adj_G[v] & c_j):
+                            encontrou_restricao = True
+                            break
+                            
+                    if encontrou_restricao:
+                        precedencia[i].add(j)
+                        
+        # Teste de Ciclo (Ordenação Topológica / Algoritmo de Kahn)
+        grau_entrada = [0] * num_cores
+        for i in range(num_cores):
+            for j in precedencia[i]:
+                grau_entrada[j] += 1
+                
+        fila_fontes = [i for i in range(num_cores) if grau_entrada[i] == 0]
+        visitados = 0
+        
+        while fila_fontes:
+            curr = fila_fontes.pop(0)
+            visitados += 1
+            for j in precedencia[curr]:
+                grau_entrada[j] -= 1
+                if grau_entrada[j] == 0:
+                    fila_fontes.append(j)
+                    
+        # Se visitou todas as classes de cores, o grafo de precedência é acíclico (Válido para Grundy)
+        if visitados == num_cores:
+            classes_legiveis = [list(c) for c in classes_cor_bitmaps]
+            print(f"CIM {idx+1}: Válido! Classes: {classes_legiveis} -> {num_cores} cores")
+            if num_cores > max_cores_grundy:
+                max_cores_grundy = num_cores
+                
+    return max_cores_grundy
+
+# --- EXEMPLO DE TESTE ---
+V_exemplo = [0, 1, 2, 3, 4, 5]
+E_exemplo = [(0,4), (0,5), (1,4), (1,5), (2,4), (3,5)]
+
+grundy = calcular_numero_grundy_roaring(V_exemplo, E_exemplo)
+print(f"\n🚀 O Número de Grundy calculado (via RoaringBitmap) é: {grundy}")
